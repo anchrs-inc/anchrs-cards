@@ -1,0 +1,4 @@
+{
+  "description": "One flashcard above the message box while Claude works, and the /cards command",
+  "modules": ["./register.ts"]
+}

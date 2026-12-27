@@ -1,0 +1,21 @@
+{
+  "name": "anchrs-cards",
+  "displayName": "Anchrs Cards",
+  "version": "0.1.0",
+  "description": "Shows one flashcard above the message box while Claude Code works, picked to fit what you're building. Answer it, rate it, or turn it off.",
+  "author": {
+    "name": "Anchrs",
+    "url": "https://anchrs.com"
+  },
+  "license": "MIT",
+  "homepage": "https://anchrs.com/integrations/mcp",
+  "keywords": [
+    "flashcards",
+    "spaced repetition",
+    "study",
+    "quiz",
+    "interview prep",
+    "learning"
+  ],
+  "privacyPolicyUrl": "https://anchrs.com/privacy_policy"
+}

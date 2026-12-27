@@ -1,0 +1,15 @@
+{
+  "name": "anchrs-cards",
+  "description": "Anchrs Cards: study a flashcard while Claude Code works.",
+  "owner": {
+    "name": "Anchrs",
+    "url": "https://anchrs.com"
+  },
+  "plugins": [
+    {
+      "name": "anchrs-cards",
+      "source": "./",
+      "description": "Shows one flashcard above the message box while Claude Code works, picked to fit what you're building. Answer it, rate it, or turn it off."
+    }
+  ]
+}
