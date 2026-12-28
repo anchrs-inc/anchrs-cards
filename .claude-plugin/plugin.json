@@ -1,6 +1,6 @@
 {
-  "name": "anchrs-cards",
-  "displayName": "Anchrs Cards",
+  "name": "anchrs-for-claude-code",
+  "displayName": "Anchrs for Claude Code",
   "version": "0.1.0",
   "description": "Shows one flashcard above the message box while Claude Code works, picked to fit what you're building. Answer it, rate it, or turn it off.",
   "author": {

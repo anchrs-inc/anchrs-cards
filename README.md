@@ -1,6 +1,11 @@
-# Anchrs Cards
+# Anchrs for Claude Code
 
-Study one flashcard while Claude Code works.
+Study one flashcard while Claude Code works, in the terminal, in the **Code** tab of
+the Claude desktop app, and in VS Code.
+
+This is not the Anchrs Flashcards plugin from Claude's directory. That one makes and
+reviews cards in a conversation. This one fills the wait while Claude codes. You can
+use either, or both.
 
 When Claude has been busy for ten seconds, a card about what you're building can
 show above the message box:
@@ -57,14 +62,17 @@ Your progress on cards that aren't in your Anchrs account stays on your computer
 
 ## Install
 
-You need Claude Code 2.1.323 or later.
+You need Claude Code 2.1.323 or later. Run this in your shell:
 
-```
-/plugin marketplace add anchrs-inc/anchrs-cards
-/plugin install anchrs-cards@anchrs-cards
+```sh
+claude plugin install anchrs-for-claude-code --marketplace anchrs-inc/anchrs-for-claude-code
 ```
 
-To remove it, run `/plugin uninstall anchrs-cards@anchrs-cards`.
+Then start a new session. One install covers the terminal, local sessions in the
+desktop app's **Code** tab, and the VS Code extension on that computer. In VS Code,
+click the buttons, because their number keys don't work there.
+
+To remove it, run `claude plugin uninstall anchrs-for-claude-code@anchrs-for-claude-code`.
 
 ## Work on it
 

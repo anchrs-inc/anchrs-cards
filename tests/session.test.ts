@@ -49,7 +49,7 @@ function world(on: On, setup: Setup = {}) {
   })
   on('command.list', () => ({ value: commands.map(command => ({ description: '', source: 'plugin' as const, ...command })) }))
   on('command.register', ($, e) => {
-    commands.push({ name: e.name, plugin: 'anchrs-cards' })
+    commands.push({ name: e.name, plugin: 'anchrs-for-claude-code' })
     return { value: { command: e.name } }
   })
   // Whoever else answers a command that the add-on leaves alone.
@@ -82,7 +82,7 @@ function world(on: On, setup: Setup = {}) {
     value:
       setup.isSignedIn === false
         ? { isConnected: false, reason: 'auth', message: 'sign in' }
-        : { isConnected: true, server: 'plugin:anchrs-cards:anchrs' },
+        : { isConnected: true, server: 'plugin:anchrs-for-claude-code:anchrs' },
   }))
   on('mcp.call', async ($, e) => {
     calls.push({ tool: e.tool, args: e.args })
@@ -105,7 +105,7 @@ function cards(args: string) {
 
 function band(isWorking: boolean) {
   return {
-    plugin: 'anchrs-cards',
+    plugin: 'anchrs-for-claude-code',
     component: 'AbovePrompt',
     requestId: 'band',
     surface: 'terminal',
@@ -748,10 +748,37 @@ test('/cards shows a card at once, even while Claude is idle', async ($, on) => 
   expect(await ui.find({ key: 'answer' })).toBeDefined()
 })
 
-test('a run with nobody watching does nothing', async ($, on) => {
-  const { clock, saved } = world(on)
-  await $.session.start({ ...start, isInteractive: false })
+// Neither app counts as interactive, and a first message can come before it draws.
+for (const surface of ['desktop', 'vscode'] as const) {
+  test('a card shows and can be answered in ' + surface, async ($, on) => {
+    const { clock, saved } = world(on)
+    await $.session.start({ ...start, surface: null, isInteractive: false })
+    await $.turn.start({ text: 'Why does kubectl say the pod is not ready?', turnId: 't1' })
+    const ui = await $.ui.mount({ ...band(true), surface })
+    await clock.advance(15_000)
+    expect(await ui.find({ type: 'Text', text: 'Kubernetes · fits this work' })).toBeDefined()
+    await ui.press({ key: 'answer' })
+    await ui.press({ key: 'good' })
+    expect([...saved.keys()].some(key => key.startsWith('progress:'))).toBe(true)
+  })
+}
+
+test('a connected account is read once the desktop app draws the strip', async ($, on) => {
+  const { clock, calls } = world(on, { saved: { isConnecting: true }, anchrs: () => ({}) })
+  await $.session.start({ ...start, surface: null, isInteractive: false })
+  await $.turn.start({ text: 'Tidy up the wording here', turnId: 't1' })
+  expect(calls).toEqual([])
+  await $.ui.mount({ ...band(true), surface: 'desktop' })
+  await clock.advance(15_000)
+  expect(calls.some(call => call.tool === 'get_account')).toBe(true)
+})
+
+test('a run with nobody watching shows and saves nothing', async ($, on) => {
+  const { clock, saved, calls } = world(on, { saved: { isConnecting: true } })
+  await $.session.start({ ...start, surface: null, isInteractive: false })
   await $.turn.start({ text: 'kubectl', turnId: 't1' })
   await clock.advance(5 * MINUTE)
-  expect(saved.size).toBe(0)
+  await $.turn.complete(done)
+  expect([...saved.keys()]).toEqual(['isConnecting'])
+  expect(calls).toEqual([])
 })

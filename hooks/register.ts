@@ -1,4 +1,4 @@
-// Anchrs Cards: one flashcard above the message box while Claude works.
+// Anchrs for Claude Code: one flashcard above the message box while Claude works.
 //
 // What it reads: the words of the request, and the file names and commands of
 // tool calls, to tell which subject the work is about. That happens in this
@@ -58,14 +58,18 @@ const ACCOUNT_REFRESH = 20 * MINUTE
 const MOST_PAGES = 10
 const MOST_DECKS = 10
 const ENOUGH_CARDS = 100
-const PLUGIN = 'anchrs-cards'
+const PLUGIN = 'anchrs-for-claude-code'
 const SERVER = 'anchrs'
 const DECK_NAME = 'From Claude Code'
 
 // Kept for this session only.
 const focus = newFocus()
 let view: View = { kind: 'none' }
-let isInteractive = false
+// True once an app has drawn the strip: the terminal, the desktop app or VS Code.
+// It stays false in a run that nobody watches, such as `claude -p`. Whether the
+// session is interactive can't tell, because that is false in both apps.
+let isSeen = false
+let needsCatchUp = false
 let isOn = true
 let turnStartedAt: number | null = null
 let shownAt = 0
@@ -233,6 +237,7 @@ function forgetAccount(): void {
 
 // What may have changed in another session since the last turn here.
 async function catchUp($: EngineInterface): Promise<void> {
+  needsCatchUp = false
   isOn = (await $.store.get('isOn')) !== false
   await reconnect($)
 }
@@ -256,6 +261,9 @@ function ownAccount(): { expected_profile_id?: string } {
 // --- Showing a card ----------------------------------------------------------
 
 async function maybeShow($: EngineInterface): Promise<void> {
+  if (!isSeen) return
+  // In the desktop app the first turn can start before the strip is drawn.
+  if (needsCatchUp) await catchUp($).catch(() => undefined)
   if (!isOn || isHidden || isAskingPerson || isBusy || view.kind !== 'none' || turnStartedAt === null) return
   const now = await $.clock.now()
   const waited = now - turnStartedAt
@@ -593,8 +601,6 @@ async function runCommand($: EngineInterface, word: string): Promise<void> {
 export function register(on: import('claude-code').On): void {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    isInteractive = e.isInteractive
-    if (!isInteractive) return started
     isOn = (await $.store.get('isOn')) !== false
     await loadShelf($)
     await registerCommand($)
@@ -602,7 +608,7 @@ export function register(on: import('claude-code').On): void {
   })
 
   // Anchrs stays unconnected until the person asks for it with /cards connect.
-  on('mcp.connect', { server: 'plugin:anchrs-cards:anchrs' }, async ($, e, next) => {
+  on('mcp.connect', { server: 'plugin:anchrs-for-claude-code:anchrs' }, async ($, e, next) => {
     if ((await $.store.get('isConnecting')) === true) return next(e)
     return { value: { isConnected: false, reason: 'disabled', message: 'Type ' + typed('connect') + ' to use your Anchrs account.' } }
   })
@@ -614,20 +620,20 @@ export function register(on: import('claude-code').On): void {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined && isInteractive) {
+    if (e.agentId === undefined) {
       noteRequest(focus, e.text)
       turnStartedAt = await $.clock.now()
       checkTimer?.cancel()
       checkTimer = $.clock.every(CHECK_EVERY, () => maybeShow($))
       // Not awaited: Claude's turn never waits for Anchrs.
-      catchUp($).catch(() => undefined)
+      needsCatchUp = true
+      if (isSeen) catchUp($).catch(() => undefined)
     }
     return next(e)
   })
 
   // Reads names only, and passes every call on untouched.
   on('tool.call', async ($, e, next) => {
-    if (!isInteractive) return next(e)
     noteTool(focus, toolText(e as unknown as Record<string, unknown>))
     if (e.tool !== 'AskUserQuestion' && e.tool !== 'ExitPlanMode') return next(e)
     // Claude has a question for the person, which comes before any card.
@@ -641,7 +647,7 @@ export function register(on: import('claude-code').On): void {
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined && isInteractive) {
+    if (e.agentId === undefined) {
       turnStartedAt = null
       checkTimer?.cancel()
       checkTimer = null
@@ -667,6 +673,7 @@ export function register(on: import('claude-code').On): void {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const { isWorking, hasSurvey, isCollapsed, maxRows } = e.props
     const now = view
+    isSeen = true
     isHidden = hasSurvey || isCollapsed || maxRows < 5
     if (now.kind === 'none' || hasSurvey || isAskingPerson || maxRows < 5) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)

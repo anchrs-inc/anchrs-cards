@@ -1,13 +1,13 @@
 {
-  "name": "anchrs-cards",
-  "description": "Anchrs Cards: study a flashcard while Claude Code works.",
+  "name": "anchrs-for-claude-code",
+  "description": "Anchrs for Claude Code: study a flashcard while Claude works.",
   "owner": {
     "name": "Anchrs",
     "url": "https://anchrs.com"
   },
   "plugins": [
     {
-      "name": "anchrs-cards",
+      "name": "anchrs-for-claude-code",
       "source": "./",
       "description": "Shows one flashcard above the message box while Claude Code works, picked to fit what you're building. Answer it, rate it, or turn it off."
     }
