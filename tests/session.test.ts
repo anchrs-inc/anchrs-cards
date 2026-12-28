@@ -13,6 +13,8 @@ type Setup = {
   isSignedIn?: boolean
   // A key that can't be saved, such as when the disk is full.
   cannotSave?: string[]
+  // What another session saves under a key, just before this one's first save of it.
+  savedElsewhere?: Record<string, unknown>
   draft?: string | Promise<string>
   // Commands that were there before the add-on.
   commands?: { name: string; plugin?: string }[]
@@ -36,11 +38,29 @@ function world(on: On, setup: Setup = {}) {
   const calls: { tool: string; args: Record<string, unknown> }[] = []
   const prompts: string[] = []
   const commands = [...(setup.commands ?? [])]
-  on('store.get', ($, e) => ({ value: saved.get(e.key) }))
+  const versions = new Map<string, number>([...saved.keys()].map(key => [key, 1]))
+  const save = (key: string, value: unknown) => {
+    saved.set(key, value)
+    versions.set(key, (versions.get(key) ?? 0) + 1)
+  }
+  const elsewhere = new Map(Object.entries(setup.savedElsewhere ?? {}))
+  on('store.get', ($, e) => {
+    const value = saved.get(e.key)
+    return { value: e.isVersioned ? { value, version: versions.get(e.key) ?? 0 } : value }
+  })
   on('store.set', ($, e) => {
     if (setup.cannotSave?.includes(e.key)) return { deny: 'the disk is full' }
-    saved.set(e.key, e.value)
-    return { value: undefined }
+    if (elsewhere.has(e.key)) {
+      save(e.key, elsewhere.get(e.key))
+      elsewhere.delete(e.key)
+    }
+    if (e.ifVersion === undefined) {
+      save(e.key, e.value)
+      return { value: undefined }
+    }
+    const isSet = e.ifVersion === (versions.get(e.key) ?? 0)
+    if (isSet) save(e.key, e.value)
+    return { value: { isSet, version: versions.get(e.key) ?? 0 } }
   })
   on('store.keys', () => ({ value: [...saved.keys()] }))
   on('store.delete', ($, e) => {
@@ -244,6 +264,18 @@ test('a card that can’t be counted doesn’t show', async ($, on) => {
   const ui = await $.ui.mount(band(true))
   await clock.advance(5 * MINUTE)
   expect(await ui.find({ key: 'answer' })).toBeUndefined()
+})
+
+test('two sessions can’t both show the last card of the day', async ($, on) => {
+  const today = { day: '2026-12-28', shown: 11, missed: 0, lastAt: NOON - 60 * MINUTE, notNowAt: 0, isQuiet: false }
+  const last = { ...today, shown: 12, lastAt: NOON + 10_000 }
+  const { clock, saved } = world(on, { saved: { pace: today }, savedElsewhere: { pace: last } })
+  await $.session.start(start)
+  await $.turn.start({ text: 'kubectl', turnId: 't1' })
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(5 * MINUTE)
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+  expect(saved.get('pace')).toEqual(last)
 })
 
 test('Not now rests that card for a day, in later sessions too', async ($, on) => {

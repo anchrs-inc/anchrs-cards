@@ -158,6 +158,18 @@ async function readPace($: EngineInterface): Promise<Pace> {
   return paceFrom(await $.store.get('pace'), await $.clock.now())
 }
 
+// Sessions side by side share these limits. A save lands only if no other
+// session saved since the read, and otherwise starts over from what that one saved.
+async function changePace($: EngineInterface, change: (pace: Pace) => Pace | null): Promise<boolean> {
+  for (let tries = 0; tries < 5; tries += 1) {
+    const held = await $.store.get('pace', { isVersioned: true })
+    const next = change(paceFrom(held.value, await $.clock.now()))
+    if (next === null) return false
+    if ((await $.store.set('pace', next, { ifVersion: held.version })).isSet) return true
+  }
+  return false
+}
+
 // --- The learner's Anchrs account --------------------------------------------
 
 type Answer = Record<string, unknown>
@@ -271,8 +283,7 @@ async function maybeShow($: EngineInterface): Promise<void> {
   const pick = pickCard(currentShelf(), focus, now, false)
   if (!pick || (!pick.fits && waited < WAIT_IF_DUE)) return
   const why = pick.fits ? 'fits' : 'due'
-  const pace = await readPace($)
-  if (!mayShow(pace, now, why)) return
+  if (!mayShow(await readPace($), now, why)) return
   if ((await $.store.get('isOn')) === false) {
     isOn = false
     return
@@ -280,7 +291,7 @@ async function maybeShow($: EngineInterface): Promise<void> {
   // If so, the next check picks again.
   if (await changedElsewhere($, pick.card)) return
   // Saved before the card shows: if it can't be counted, it doesn't show.
-  await $.store.set('pace', afterShown(pace, now))
+  if (!(await changePace($, pace => (mayShow(pace, now, why) ? afterShown(pace, now) : null)))) return
   // The turn can end, or a dialog can open, while the store answers.
   if (turnStartedAt === null || isAskingPerson || isBusy || view.kind !== 'none') return
   shownAt = now
@@ -309,7 +320,7 @@ async function notNow($: EngineInterface, card: Card): Promise<void> {
   const now = await $.clock.now()
   shelf.aside[card.key] = now + DAY
   close($)
-  await $.store.set('pace', afterNotNow(await readPace($), now))
+  await changePace($, pace => afterNotNow(pace, now))
   await $.store.set('aside:' + card.key, now + DAY)
 }
 
@@ -417,7 +428,7 @@ async function rate($: EngineInterface, card: Card, rating: Rating, opened?: Ope
 // The counting around an answer. When it fails, the answer still stands.
 async function afterRating($: EngineInterface, now: number): Promise<string> {
   try {
-    await $.store.set('pace', afterAnswered(await readPace($), now))
+    await changePace($, pace => afterAnswered(pace, now))
     return await invitation($)
   } catch {
     return ''
@@ -658,7 +669,7 @@ export function register(on: import('claude-code').On): void {
         // It counts as passed over only when there was time to read it.
         const hadTime = !e.isAborted && (await $.clock.now()) - shownAt >= TIME_TO_READ
         show($, { kind: 'none' })
-        if (hadTime) await $.store.set('pace', afterMissed(await readPace($)))
+        if (hadTime) await changePace($, afterMissed)
       } else if (view.kind === 'back') {
         // An open answer stays for one more turn, then goes without a rating.
         const turnsLeft = view.turnsLeft - 1

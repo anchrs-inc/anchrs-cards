@@ -62,7 +62,7 @@ Your progress on cards that aren't in your Anchrs account stays on your computer
 
 ## Install
 
-You need Claude Code 2.1.323 or later. Run this in your shell:
+You need Claude Code 2.1.333 or later. Run this in your shell:
 
 ```sh
 claude plugin install anchrs-for-claude-code --marketplace anchrs-inc/anchrs-for-claude-code
