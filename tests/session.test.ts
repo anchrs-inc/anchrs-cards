@@ -1,9 +1,10 @@
-// The add-on as Claude Code runs it: a turn starts, a card shows, the learner answers.
+// The cards as Claude Code runs them: a turn starts, a card shows, the learner answers.
 
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { STARTER_CARDS } from '../hooks/cards.ts'
 
+const PLUGIN = 'anchrs'
 const NOON = new Date(2026, 11, 28, 12).getTime()
 const MINUTE = 60_000
 
@@ -11,11 +12,17 @@ type Setup = {
   saved?: Record<string, unknown>
   anchrs?: (tool: string, args: Record<string, unknown>) => unknown
   isSignedIn?: boolean
+  // Never asked whether they want cards.
+  isUnasked?: boolean
   // A key that can't be saved, such as when the disk is full.
   cannotSave?: string[]
   // What another session saves under a key, just before this one's first save of it.
   savedElsewhere?: Record<string, unknown>
+  // Runs before each save. A save waits for what it returns.
+  beforeSave?: (key: string) => Promise<void> | undefined
   draft?: string | Promise<string>
+  // The person's last request, as the conversation holds it.
+  request?: string
   // Commands that were there before the add-on.
   commands?: { name: string; plugin?: string }[]
 }
@@ -33,7 +40,8 @@ const TAKES: Record<string, string[]> = {
 // Answers in Claude Code's place, and keeps what the add-on did.
 function world(on: On, setup: Setup = {}) {
   const clock = mock.clock(on, { now: NOON })
-  const saved = new Map<string, unknown>(Object.entries(setup.saved ?? {}))
+  // These people said yes to cards, unless a test says otherwise.
+  const saved = new Map<string, unknown>(Object.entries({ ...(setup.isUnasked ? {} : { isOn: true }), ...setup.saved }))
   const toasts: string[] = []
   const calls: { tool: string; args: Record<string, unknown> }[] = []
   const prompts: string[] = []
@@ -46,9 +54,10 @@ function world(on: On, setup: Setup = {}) {
   const elsewhere = new Map(Object.entries(setup.savedElsewhere ?? {}))
   on('store.get', ($, e) => {
     const value = saved.get(e.key)
-    return { value: e.isVersioned ? { value, version: versions.get(e.key) ?? 0 } : value }
+    return e.isVersioned ? { value, version: versions.get(e.key) ?? 0 } : { value }
   })
-  on('store.set', ($, e) => {
+  on('store.set', async ($, e) => {
+    await setup.beforeSave?.(e.key)
     if (setup.cannotSave?.includes(e.key)) return { deny: 'the disk is full' }
     if (elsewhere.has(e.key)) {
       save(e.key, elsewhere.get(e.key))
@@ -69,7 +78,7 @@ function world(on: On, setup: Setup = {}) {
   })
   on('command.list', () => ({ value: commands.map(command => ({ description: '', source: 'plugin' as const, ...command })) }))
   on('command.register', ($, e) => {
-    commands.push({ name: e.name, plugin: 'anchrs-for-claude-code' })
+    commands.push({ name: e.name, plugin: PLUGIN })
     return { value: { command: e.name } }
   })
   // Whoever else answers a command that the add-on leaves alone.
@@ -79,12 +88,13 @@ function world(on: On, setup: Setup = {}) {
     return { value: undefined }
   })
   on('session.start', () => ({ cwd: '/work' }))
+  on('session.state', ($, e) => ({ status: e.status }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('tool.call', () => ({ result: 'ok' }))
   on('session.messages', () => ({
     value: [
-      { role: 'user', text: 'Why did the two workers block each other?', toolUses: [] },
+      { role: 'user', text: setup.request ?? 'Why did the two workers block each other?', toolUses: [] },
       { role: 'assistant', text: 'They locked the rows in a different order.', toolUses: [] },
     ],
   }))
@@ -102,7 +112,7 @@ function world(on: On, setup: Setup = {}) {
     value:
       setup.isSignedIn === false
         ? { isConnected: false, reason: 'auth', message: 'sign in' }
-        : { isConnected: true, server: 'plugin:anchrs-for-claude-code:anchrs' },
+        : { isConnected: true, server: 'plugin:' + PLUGIN + ':anchrs' },
   }))
   on('mcp.call', async ($, e) => {
     calls.push({ tool: e.tool, args: e.args })
@@ -116,6 +126,7 @@ function world(on: On, setup: Setup = {}) {
 }
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const
+const atPrompt = { status: 'waiting', waitingFor: 'permission prompt' } as const
 const done = { turnId: 't1', reason: 'answer', answer: 'Done.', durationMs: 1, isAborted: false } as const
 
 // The person types /cards and a word.
@@ -125,7 +136,7 @@ function cards(args: string) {
 
 function band(isWorking: boolean) {
   return {
-    plugin: 'anchrs-for-claude-code',
+    plugin: PLUGIN,
     component: 'AbovePrompt',
     requestId: 'band',
     surface: 'terminal',
@@ -182,6 +193,40 @@ test('a question from Claude hides the card', async ($, on) => {
   await clock.advance(15_000)
   await $.tool.call({ tool: 'AskUserQuestion', questions: [] })
   expect(await ui.find({ key: 'answer' })).toBeUndefined()
+})
+
+test('no card is used up behind a permission prompt', async ($, on) => {
+  const { clock, saved } = world(on)
+  await $.session.start(start)
+  await $.turn.start({ text: 'kubectl', turnId: 't1' })
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(5_000)
+  await $.session.state(atPrompt)
+  await clock.advance(5 * MINUTE)
+  expect(saved.get('pace')).toBeUndefined()
+  // The wait starts over once they have answered the prompt.
+  await $.session.state({ status: 'busy' })
+  await clock.advance(9_000)
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+  await clock.advance(6_000)
+  expect(await ui.find({ key: 'answer' })).toBeDefined()
+})
+
+test('a card makes way for a permission prompt, then comes back', async ($, on) => {
+  const { clock, saved } = world(on)
+  await $.session.start(start)
+  await $.turn.start({ text: 'kubectl', turnId: 't1' })
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(15_000)
+  // Its digits belong to the prompt now.
+  await $.session.state(atPrompt)
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+  await clock.advance(MINUTE)
+  await $.session.state({ status: 'busy' })
+  expect(await ui.find({ key: 'answer' })).toBeDefined()
+  // Time behind the prompt was no time to read it, so it isn't one they passed over.
+  await $.turn.complete(done)
+  expect(saved.get('pace')).toEqual({ day: '2026-12-28', shown: 1, missed: 0, lastAt: NOON + 10_000, notNowAt: 0, isQuiet: false })
 })
 
 test('no card is used up while the strip is folded away', async ($, on) => {
@@ -339,6 +384,43 @@ test('an answer never replaces one that another open session saved first', async
   expect([...saved.values()].filter(value => (value as { reviews?: number }).reviews === 2)).toHaveLength(1)
 })
 
+test('an answer that another open session saves at the same moment stands', async ($, on) => {
+  const first = { dueAt: NOON + 7 * 24 * 60 * MINUTE, days: 7, reviews: 1 }
+  const everyCard = Object.fromEntries(STARTER_CARDS.map(card => ['progress:' + card.key, first]))
+  const { saved } = world(on, { savedElsewhere: everyCard })
+  await $.session.start(start)
+  const ui = await $.ui.mount(band(true))
+  await $.command.run(cards(''))
+  await ui.press({ key: 'answer' })
+  await ui.press({ key: 'again' })
+  expect(await ui.find({ type: 'Text', text: 'The first answer stands' })).toBeDefined()
+  expect([...saved].filter(([key]) => key.startsWith('progress:')).map(([, value]) => value)).toEqual([first])
+})
+
+test('a card that was being counted when they turned cards off stays away', async ($, on) => {
+  let isSaving = () => {}
+  let save = () => {}
+  const saving = new Promise<void>(resolve => (isSaving = resolve))
+  const saves = new Promise<void>(resolve => (save = resolve))
+  const { clock } = world(on, {
+    beforeSave: key => {
+      if (key !== 'pace') return undefined
+      isSaving()
+      return saves
+    },
+  })
+  await $.session.start(start)
+  await $.turn.start({ text: 'kubectl', turnId: 't1' })
+  const ui = await $.ui.mount(band(true))
+  const waiting = clock.advance(15_000)
+  await saving
+  await $.command.run(cards('off'))
+  save()
+  await waiting
+  await clock.advance(1)
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+})
+
 test('Turn off and on in one session hold in the others that are open', async ($, on) => {
   const { clock, saved } = world(on)
   await $.session.start(start)
@@ -365,6 +447,21 @@ test('leaves /cards to a plugin or command that already has it', async ($, on) =
   expect(await ui.find({ key: 'answer' })).toBeDefined()
   await $.command.run({ ...cards('off'), command: 'anchrs-cards' })
   expect(toasts).toEqual(['Cards are off. Type /anchrs-cards on to bring them back.'])
+})
+
+test('takes neither name, and offers nothing, where both are taken', async ($, on) => {
+  const taken = [
+    { name: 'cards', plugin: 'poker' },
+    { name: 'anchrs-cards' },
+  ]
+  const { clock, commands, saved } = world(on, { isUnasked: true, commands: taken })
+  await $.session.start(start)
+  expect(commands).toEqual(taken)
+  await $.turn.start({ text: 'kubectl', turnId: 't1' })
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(MINUTE)
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  expect(saved.size).toBe(0)
 })
 
 test('gives /cards up to a plugin that takes it later', async ($, on) => {
@@ -811,6 +908,105 @@ test('a run with nobody watching shows and saves nothing', async ($, on) => {
   await $.turn.start({ text: 'kubectl', turnId: 't1' })
   await clock.advance(5 * MINUTE)
   await $.turn.complete(done)
-  expect([...saved.keys()]).toEqual(['isConnecting'])
+  expect([...saved.keys()].filter(key => key !== 'isOn')).toEqual(['isConnecting'])
   expect(calls).toEqual([])
+})
+
+// --- Before they said yes ----------------------------------------------------
+
+const unasked = { isUnasked: true }
+const work = { text: 'Why does kubectl say the pod is not ready?', turnId: 't1' }
+
+test('it asks once, late in a long turn, and shows no card before the yes', async ($, on) => {
+  const { clock, saved } = world(on, unasked)
+  await $.session.start(start)
+  await $.turn.start(work)
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(25_000)
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  await clock.advance(10_000)
+  expect(await ui.find({ key: 'accept' })).toBeDefined()
+  await $.turn.complete(done)
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  await $.turn.start({ ...work, turnId: 't2' })
+  await clock.advance(60 * MINUTE)
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+  expect([...saved.keys()]).toEqual(['isOffered'])
+})
+
+test('a yes shows a card about the request at once, and later sessions stay on', async ($, on) => {
+  const { clock, saved } = world(on, { ...unasked, isSignedIn: false, request: 'Why does this hit a deadlock in Postgres?' })
+  await $.session.start(start)
+  await $.turn.start({ text: 'Please fix this', turnId: 't1' })
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(35_000)
+  await ui.press({ key: 'accept' })
+  expect(await ui.find({ key: 'answer' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Transactions' })).toBeDefined()
+  expect(saved.get('isOn')).toBe(true)
+})
+
+test('turning the cards off while Anchrs still connects keeps them off', async ($, on) => {
+  let answer = (_: unknown) => {}
+  const slow = new Promise(resolve => (answer = resolve))
+  const { clock, saved } = world(on, { ...unasked, anchrs: () => slow })
+  await $.session.start(start)
+  await $.turn.start(work)
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(35_000)
+  const accepting = ui.press({ key: 'accept' })
+  await clock.advance(1_000)
+  await $.command.run(cards('off'))
+  answer({})
+  await accepting
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+  expect(saved.get('isOn')).toBe(false)
+})
+
+test('a no turns the cards off for good', async ($, on) => {
+  const { clock, saved } = world(on, unasked)
+  await $.session.start(start)
+  await $.turn.start(work)
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(35_000)
+  await ui.press({ key: 'decline' })
+  expect(saved.get('isOn')).toBe(false)
+  await clock.advance(60 * MINUTE)
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  expect(await ui.find({ key: 'answer' })).toBeUndefined()
+})
+
+test('/cards on is a yes too', async ($, on) => {
+  const { clock } = world(on, unasked)
+  await $.session.start(start)
+  await $.command.run(cards('on'))
+  await $.turn.start(work)
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(15_000)
+  expect(await ui.find({ key: 'answer' })).toBeDefined()
+})
+
+test('the offer waits for a permission prompt too', async ($, on) => {
+  const { clock, saved } = world(on, unasked)
+  await $.session.start(start)
+  await $.turn.start(work)
+  const ui = await $.ui.mount(band(true))
+  await $.session.state(atPrompt)
+  await clock.advance(5 * MINUTE)
+  expect(saved.size).toBe(0)
+  await $.session.state({ status: 'busy' })
+  await clock.advance(35_000)
+  expect(await ui.find({ key: 'accept' })).toBeDefined()
+})
+
+test('nothing reaches Anchrs before the yes', async ($, on) => {
+  const { clock, calls } = world(on, { ...unasked, anchrs: () => ({}) })
+  await $.session.start(start)
+  await $.turn.start(work)
+  const ui = await $.ui.mount(band(true))
+  await clock.advance(35_000)
+  expect(calls).toEqual([])
+  await ui.press({ key: 'accept' })
+  expect(calls.some(call => call.tool === 'get_account')).toBe(true)
 })
