@@ -4,6 +4,17 @@ Tell Claude what you are studying and answer practice questions right away.
 Then keep the ones you missed as flashcards that come back for review on a
 spaced schedule.
 
+## Install in Claude Code
+
+Paste this into Claude Code 2.1.333 or later:
+
+```text
+/plugin install anchrs --marketplace anchrs-inc/anchrs-cards
+```
+
+If you already have another Anchrs plugin there, remove it in `/plugin` first.
+This one does everything it did, and can show a card while Claude works.
+
 ## Start with one of these
 
 - "I have a biology exam on Friday. Quiz me on cell respiration."
