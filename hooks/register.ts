@@ -1,9 +1,11 @@
-// Anchrs for Claude Code: one flashcard above the message box while Claude works.
+// One flashcard above the message box while Claude works, for people who said yes
+// to it. They added Anchrs Flashcards to make and review cards in a conversation,
+// so nothing of their work is read before that.
 //
-// What it reads: the words of the request, and the file names and commands of
-// tool calls, to tell which subject the work is about. That happens in this
-// process and is never sent anywhere. See README.md for the two things that do
-// leave the computer, both only when the person presses a button or connects.
+// What it reads after the yes: the words of the request, and the file names and
+// the start of the commands of tool calls, to tell which subject the work is
+// about. That happens in this process and is never sent anywhere. See README.md
+// for the two things that do leave the computer.
 
 import type { EngineInterface } from 'claude-code'
 import {
@@ -44,6 +46,8 @@ type Opened = { version: string; key: string }
 
 type View =
   | { kind: 'none' }
+  // Asks once whether they want cards at all.
+  | { kind: 'offer' }
   | { kind: 'front'; card: Card; why: 'fits' | 'due' | 'asked' }
   // `retry` is a rating that may or may not have reached Anchrs.
   | { kind: 'back'; card: Card; opened?: Opened; turnsLeft: number; retry?: Rating }
@@ -58,7 +62,7 @@ const ACCOUNT_REFRESH = 20 * MINUTE
 const MOST_PAGES = 10
 const MOST_DECKS = 10
 const ENOUGH_CARDS = 100
-const PLUGIN = 'anchrs-for-claude-code'
+const PLUGIN = 'anchrs'
 const SERVER = 'anchrs'
 const DECK_NAME = 'From Claude Code'
 
@@ -70,10 +74,14 @@ let view: View = { kind: 'none' }
 // session is interactive can't tell, because that is false in both apps.
 let isSeen = false
 let needsCatchUp = false
-let isOn = true
+let isOn = false
+// True until they were asked.
+let mayOffer = false
 let turnStartedAt: number | null = null
 let shownAt = 0
 let isAskingPerson = false
+// True while Claude waits on them, such as at a permission prompt, which covers the strip.
+let isWaiting = false
 let isBusy = false
 // True while the strip can't be seen: the person folded it, or it has no room.
 let isHidden = false
@@ -141,7 +149,11 @@ async function loadShelf($: EngineInterface): Promise<void> {
 // Sessions side by side share the store. These two take over what another one
 // saved for this card since this one last looked, and say whether it did.
 async function answeredElsewhere($: EngineInterface, card: Card): Promise<boolean> {
-  const progress = (await $.store.get('progress:' + card.key)) as Progress | undefined
+  return takeOverAnswer(card, await $.store.get('progress:' + card.key))
+}
+
+function takeOverAnswer(card: Card, saved: unknown): boolean {
+  const progress = saved as Progress | undefined
   if (progress === undefined || progress.reviews <= (shelf.progress[card.key]?.reviews ?? 0)) return false
   shelf.progress[card.key] = progress
   return true
@@ -250,8 +262,14 @@ function forgetAccount(): void {
 // What may have changed in another session since the last turn here.
 async function catchUp($: EngineInterface): Promise<void> {
   needsCatchUp = false
-  isOn = (await $.store.get('isOn')) !== false
+  await readSwitch($)
   await reconnect($)
+}
+
+async function readSwitch($: EngineInterface): Promise<void> {
+  const saved = await $.store.get('isOn')
+  isOn = saved === true
+  mayOffer = saved === undefined && (await $.store.get('isOffered')) !== true
 }
 
 // After the first /cards connect, later sessions pick the account up by themselves.
@@ -276,7 +294,9 @@ async function maybeShow($: EngineInterface): Promise<void> {
   if (!isSeen) return
   // In the desktop app the first turn can start before the strip is drawn.
   if (needsCatchUp) await catchUp($).catch(() => undefined)
-  if (!isOn || isHidden || isAskingPerson || isBusy || view.kind !== 'none' || turnStartedAt === null) return
+  if (mayOffer) return offer($)
+  if (!isOn || isHidden || isAskingPerson || isWaiting || isBusy || view.kind !== 'none' || turnStartedAt === null) return
+  const move = moves
   const now = await $.clock.now()
   const waited = now - turnStartedAt
   if (waited < WAIT_IF_IT_FITS) return
@@ -284,25 +304,61 @@ async function maybeShow($: EngineInterface): Promise<void> {
   if (!pick || (!pick.fits && waited < WAIT_IF_DUE)) return
   const why = pick.fits ? 'fits' : 'due'
   if (!mayShow(await readPace($), now, why)) return
-  if ((await $.store.get('isOn')) === false) {
-    isOn = false
-    return
-  }
+  await readSwitch($)
+  if (!isOn) return
   // If so, the next check picks again.
   if (await changedElsewhere($, pick.card)) return
   // Saved before the card shows: if it can't be counted, it doesn't show.
   if (!(await changePace($, pace => (mayShow(pace, now, why) ? afterShown(pace, now) : null)))) return
-  // The turn can end, or a dialog can open, while the store answers.
-  if (turnStartedAt === null || isAskingPerson || isBusy || view.kind !== 'none') return
+  // While the store answers, the turn can end, a dialog can open, or they can
+  // turn the cards off.
+  if (move !== moves || !isOn || turnStartedAt === null || isAskingPerson || isWaiting || isBusy || view.kind !== 'none') return
   shownAt = now
   show($, { kind: 'front', card: pick.card, why })
 }
 
+// Asked once, in a wait long enough to read it, and never again: whoever wants
+// cards later types /cards on.
+async function offer($: EngineInterface): Promise<void> {
+  // With no command, they couldn't change their answer later.
+  if (commandName === null) return
+  if (isHidden || isAskingPerson || isWaiting || isBusy || view.kind !== 'none' || turnStartedAt === null) return
+  const move = moves
+  if ((await $.clock.now()) - turnStartedAt < WAIT_IF_DUE) return
+  await readSwitch($)
+  if (!mayOffer) return
+  // Saved before it shows, and only by one session: if it can't be, it doesn't show.
+  const held = await $.store.get('isOffered', { isVersioned: true })
+  mayOffer = false
+  if (held.value === true || !(await $.store.set('isOffered', true, { ifVersion: held.version })).isSet) return
+  if (move !== moves || turnStartedAt === null || isAskingPerson || isWaiting || isBusy || view.kind !== 'none') return
+  show($, { kind: 'offer' })
+}
+
+async function acceptOffer($: EngineInterface): Promise<void> {
+  close($)
+  const move = moves
+  isOn = true
+  await $.store.set('isOn', true)
+  // Whoever connected Anchrs in this plugin already studies their own cards.
+  await $.store.set('isConnecting', true)
+  await reconnect($).catch(() => undefined)
+  // They may have turned the cards off or opened another one meanwhile.
+  if (move !== moves) return
+  // Nothing was read before this yes, so the request is looked up now.
+  const last = await lastTexts($)
+  if (move !== moves) return
+  noteRequest(focus, last.user)
+  await showNow($)
+}
+
 async function showNow($: EngineInterface, not?: string): Promise<void> {
   moves += 1
+  const move = moves
   const now = await $.clock.now()
   let pick = pickCard(currentShelf(), focus, now, true, not)
   while (pick && (await changedElsewhere($, pick.card))) pick = pickCard(currentShelf(), focus, now, true, not)
+  if (move !== moves) return
   if (pick) show($, { kind: 'front', card: pick.card, why: 'asked' })
   else await finish($, 'No more cards right now.')
 }
@@ -326,6 +382,7 @@ async function notNow($: EngineInterface, card: Card): Promise<void> {
 
 async function turnOff($: EngineInterface): Promise<void> {
   isOn = false
+  mayOffer = false
   close($)
   await $.store.set('isOn', false)
   $.ui.toast('Cards are off. Type ' + typed('on') + ' to bring them back.')
@@ -388,9 +445,14 @@ async function saveRating($: EngineInterface, card: Card, rating: Rating, opened
     dropFromAccount(card)
     return dueAt
   }
-  if (await answeredElsewhere($, card)) throw new Refusal('stale_review')
+  const held = await $.store.get('progress:' + card.key, { isVersioned: true })
+  if (takeOverAnswer(card, held.value)) throw new Refusal('stale_review')
   const progress = progressAfter(rating, shelf.progress[card.key], now)
-  await $.store.set('progress:' + card.key, progress)
+  // Lands only if no other session saved an answer since that read.
+  if (!(await $.store.set('progress:' + card.key, progress, { ifVersion: held.version })).isSet) {
+    await answeredElsewhere($, card)
+    throw new Refusal('stale_review')
+  }
   shelf.progress[card.key] = progress
   return progress.dueAt
 }
@@ -448,6 +510,14 @@ async function invitation($: EngineInterface): Promise<string> {
 
 let draftCount = 0
 
+async function lastTexts($: EngineInterface): Promise<{ user: string; assistant: string }> {
+  const read = await $.session.messages({ last: 40 })
+  const messages = Array.isArray(read) ? read : []
+  const last = (role: 'user' | 'assistant') =>
+    messages.findLast(message => message.role === role && message.text.trim() !== '')?.text.slice(0, 6000) ?? ''
+  return { user: last('user'), assistant: last('assistant') }
+}
+
 // Runs only when the person asks for it. Their last request and Claude's last
 // reply go to a small Claude model, through their own Claude Code sign-in.
 async function draftFromWork($: EngineInterface): Promise<void> {
@@ -457,14 +527,11 @@ async function draftFromWork($: EngineInterface): Promise<void> {
   const move = moves
   show($, { kind: 'drafting' })
   try {
-    const read = await $.session.messages({ last: 40 })
-    const messages = Array.isArray(read) ? read : []
-    const last = (role: 'user' | 'assistant') =>
-      messages.findLast(message => message.role === role && message.text.trim() !== '')?.text.slice(0, 6000) ?? ''
+    const last = await lastTexts($)
     const answer = await $.model.complete({
       model: 'haiku',
       system: DRAFT_RULES,
-      prompt: '<request>\n' + last('user') + '\n</request>\n<reply>\n' + last('assistant') + '\n</reply>',
+      prompt: '<request>\n' + last.user + '\n</request>\n<reply>\n' + last.assistant + '\n</reply>',
       schema: DRAFT_SHAPE,
       maxTokens: 500,
       timeoutMs: 25_000,
@@ -553,8 +620,8 @@ async function saveDraft($: EngineInterface, draft: Draft, key: string): Promise
 // another plugin, or by a command the person wrote themselves.
 async function registerCommand($: EngineInterface): Promise<void> {
   const known = await $.command.list().catch(() => [])
-  const isTaken = known.some(command => command.name === 'cards' && command.plugin !== PLUGIN)
-  for (const name of isTaken ? ['anchrs-cards'] : ['cards', 'anchrs-cards']) {
+  for (const name of ['cards', 'anchrs-cards']) {
+    if (known.some(command => command.name === name && command.plugin !== PLUGIN)) continue
     try {
       await $.command.register({
         name,
@@ -582,6 +649,7 @@ async function runCommand($: EngineInterface, word: string): Promise<void> {
   if (word === 'on' || word === 'off') {
     if (word === 'off') return turnOff($)
     isOn = true
+    mayOffer = false
     await $.store.set('isOn', true)
     $.ui.toast('Cards are on. One shows now and then while Claude works.')
   } else if (word === 'make') {
@@ -612,16 +680,10 @@ async function runCommand($: EngineInterface, word: string): Promise<void> {
 export function register(on: import('claude-code').On): void {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    isOn = (await $.store.get('isOn')) !== false
+    await readSwitch($)
     await loadShelf($)
     await registerCommand($)
     return started
-  })
-
-  // Anchrs stays unconnected until the person asks for it with /cards connect.
-  on('mcp.connect', { server: 'plugin:anchrs-for-claude-code:anchrs' }, async ($, e, next) => {
-    if ((await $.store.get('isConnecting')) === true) return next(e)
-    return { value: { isConnected: false, reason: 'disabled', message: 'Type ' + typed('connect') + ' to use your Anchrs account.' } }
   })
 
   on('command.run', { command: ['cards', 'anchrs-cards'] }, async ($, e, next) => {
@@ -632,7 +694,7 @@ export function register(on: import('claude-code').On): void {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
-      noteRequest(focus, e.text)
+      if (isOn) noteRequest(focus, e.text)
       turnStartedAt = await $.clock.now()
       checkTimer?.cancel()
       checkTimer = $.clock.every(CHECK_EVERY, () => maybeShow($))
@@ -643,13 +705,26 @@ export function register(on: import('claude-code').On): void {
     return next(e)
   })
 
-  // Reads names only, and passes every call on untouched.
+  // Time at a prompt is neither work to wait for nor time to read a card. A card
+  // that was up comes back once they have answered.
+  on('session.state', async ($, e, next) => {
+    const wasWaiting = isWaiting
+    isWaiting = e.status === 'waiting'
+    if (wasWaiting && !isWaiting) {
+      shownAt = await $.clock.now()
+      if (turnStartedAt !== null) turnStartedAt = shownAt
+    }
+    if (wasWaiting !== isWaiting) $.ui.invalidate('ui.render')
+    return next(e)
+  })
+
+  // Reads names and commands only, and passes every call on untouched.
   on('tool.call', async ($, e, next) => {
-    noteTool(focus, toolText(e as unknown as Record<string, unknown>))
+    if (isOn) noteTool(focus, toolText(e as unknown as Record<string, unknown>))
     if (e.tool !== 'AskUserQuestion' && e.tool !== 'ExitPlanMode') return next(e)
     // Claude has a question for the person, which comes before any card.
     isAskingPerson = true
-    if (view.kind === 'front') show($, { kind: 'none' })
+    if (view.kind === 'front' || view.kind === 'offer') show($, { kind: 'none' })
     try {
       return await next(e)
     } finally {
@@ -667,9 +742,11 @@ export function register(on: import('claude-code').On): void {
       } else if (view.kind === 'front' && view.why !== 'asked') {
         // Claude is done, so the card leaves. It isn't rated and may come back later.
         // It counts as passed over only when there was time to read it.
-        const hadTime = !e.isAborted && (await $.clock.now()) - shownAt >= TIME_TO_READ
+        const hadTime = !e.isAborted && !isWaiting && (await $.clock.now()) - shownAt >= TIME_TO_READ
         show($, { kind: 'none' })
         if (hadTime) await changePace($, afterMissed)
+      } else if (view.kind === 'offer') {
+        show($, { kind: 'none' })
       } else if (view.kind === 'back') {
         // An open answer stays for one more turn, then goes without a rating.
         const turnsLeft = view.turnsLeft - 1
@@ -686,7 +763,7 @@ export function register(on: import('claude-code').On): void {
     const now = view
     isSeen = true
     isHidden = hasSurvey || isCollapsed || maxRows < 5
-    if (now.kind === 'none' || hasSurvey || isAskingPerson || maxRows < 5) return next(e)
+    if (now.kind === 'none' || hasSurvey || isAskingPerson || isWaiting || maxRows < 5) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     // While Claude is idle a digit is likely the start of a reply, such as "2" to
     // pick Claude's second option, so digits press buttons only while it works.
@@ -695,6 +772,16 @@ export function register(on: import('claude-code').On): void {
     const row = (children: ReturnType<typeof Button>[]) => Box({ flexDirection: 'row', columnGap: 3, flexWrap: 'wrap', children })
     const strip = (children: ReturnType<typeof Text | typeof Box>[]) => Box({ flexDirection: 'column', children })
 
+    if (now.kind === 'offer') {
+      return strip([
+        title('Anchrs · While you wait'),
+        Text({ bold: true, wrap: 'wrap', children: ['Want a flashcard about your work now and then, while Claude is busy?'] }),
+        row([
+          Button({ key: 'accept', label: 'Yes, show me one', plain: true, ...key('1'), onPress: () => acceptOffer($) }),
+          Button({ key: 'decline', label: 'No thanks', plain: true, ...key('2'), onPress: () => turnOff($) }),
+        ]),
+      ])
+    }
     if (now.kind === 'drafting') return strip([title('Anchrs · Writing a card from this work…')])
     if (now.kind === 'done') {
       return strip([

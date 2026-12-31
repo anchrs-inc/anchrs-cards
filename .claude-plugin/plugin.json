@@ -1,21 +1,26 @@
 {
-  "name": "anchrs-for-claude-code",
-  "displayName": "Anchrs for Claude Code",
-  "version": "0.1.1",
-  "description": "Shows one flashcard above the message box while Claude Code works, picked to fit what you're building. Answer it, rate it, or turn it off.",
+  "name": "anchrs",
+  "displayName": "Anchrs Flashcards",
+  "version": "0.7.0",
+  "description": "Save flashcards in Claude and review them in the Anchrs iOS app on iPhone or iPad. Sign in with the same account to keep your progress in sync, including ratings and due dates. Study for an exam or memorize vocabulary with practice questions from lecture notes, a study guide or any topic. Save what you miss for spaced repetition. Import Anki decks for exam prep, certification or language learning. Practice needs no account. Saving requires a free Anchrs account for ages 18 and up. In Claude Code, it can also show a card about your work while Claude is busy.",
   "author": {
     "name": "Anchrs",
     "url": "https://anchrs.com"
   },
-  "license": "MIT",
   "homepage": "https://anchrs.com/integrations/mcp",
   "keywords": [
     "flashcards",
     "spaced repetition",
+    "memorization",
+    "anki",
+    "import",
     "study",
     "quiz",
-    "interview prep",
+    "review",
+    "notes",
     "learning"
   ],
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
   "privacyPolicyUrl": "https://anchrs.com/privacy_policy"
 }
