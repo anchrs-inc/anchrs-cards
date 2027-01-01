@@ -1,6 +1,6 @@
 {
-  "name": "anchrs",
-  "description": "Anchrs Flashcards for Claude: study, then create, review and manage spaced-repetition flashcards.",
+  "name": "anchrs-inc",
+  "description": "Anchrs Flashcards for Claude: study, then create, review and manage spaced-repetition flashcards. In Claude Code, it can also show a card about your work while Claude is busy.",
   "owner": {
     "name": "Anchrs",
     "url": "https://anchrs.com"
